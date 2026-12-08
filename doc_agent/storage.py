@@ -187,6 +187,9 @@ def insert_chunks(doc_id: int, chunks: List[str]):
     """
     Replace chunks for a document.
 
+    Also clears the document's cached summary and cached answers, since they
+    were generated from the old text and would be stale.
+
     This function is defensive:
     - ensures chunk content is always a string
     - ensures tokens are always stored as TEXT (string)
@@ -194,6 +197,13 @@ def insert_chunks(doc_id: int, chunks: List[str]):
     """
     with sqlite3.connect(DB_PATH) as con:
         con.execute("DELETE FROM chunks WHERE doc_id=?;", (doc_id,))
+        con.execute(
+            "UPDATE documents SET summary=NULL WHERE id=?;",
+            (doc_id,),
+        )
+        row = con.execute("SELECT name FROM documents WHERE id=?;", (doc_id,)).fetchone()
+        if row:
+            con.execute("DELETE FROM qa_cache WHERE doc_name=?;", (row[0],))
 
         for idx, ch in enumerate(chunks):
             # 1) Ensure chunk content is a string
