@@ -30,7 +30,7 @@ def test_summary_tools():
 
 
 @pytest.mark.parametrize("query", ["sport?", "sport,", "Which sport?"])
-def test_search_ignores_puntuation_in_query(query):
+def test_search_ignores_punctuation_in_query(query):
     init_db()
     doc_id = upsert_document("profile", "2026-12-08T00:00:00+00:00")
     insert_chunks(doc_id, [
