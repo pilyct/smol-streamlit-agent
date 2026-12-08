@@ -62,3 +62,26 @@ def test_delete_document_cleans_up():
     assert get_document_text("todelete") is None
     assert get_summary("todelete") is None
     assert get_cached_answer("todelete", "q") is None
+
+
+def test_reupload_clears_summary_and_cached_answers():
+    init_db()
+    doc_id = upsert_document("cv", "2026-12-08T00:00:00+00:00")
+    insert_chunks(doc_id, ["I work at Company A."])
+    set_summary("cv", "Works at Company A.")
+    set_cached_answer("cv", "Where do I work?", "Company A [chunk 0]")
+
+    # Another document, whose saved results must survive
+    other_id = upsert_document("other", "2026-12-08T00:00:00+00:00")
+    insert_chunks(other_id, ["I work somewhere else."])
+    set_summary("other", "Works somewhere else.")
+    set_cached_answer("other", "Where do I work?", "Somewhere else [chunk 0]")
+
+    # Same name, new content
+    doc_id = upsert_document("cv", "2026-12-09T00:00:00+00:00")
+    insert_chunks(doc_id, ["I work at Company B."])
+
+    assert get_summary("cv") is None
+    assert get_cached_answer("cv", "Where do I work?") is None
+    assert get_summary("other") == "Works somewhere else."
+    assert get_cached_answer("other", "Where do I work?") == "Somewhere else [chunk 0]"

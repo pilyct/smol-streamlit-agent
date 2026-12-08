@@ -1,4 +1,6 @@
 import io
+from datetime import datetime, timezone
+
 import streamlit as st
 from pypdf import PdfReader
 
@@ -61,7 +63,10 @@ def main() -> None:
                     "Could not extract meaningful text. Scanned PDFs need OCR, which is not enabled here."
                 )
             else:
-                doc_id = upsert_document(inferred_name, created_at_iso="stored_via_app")
+                # UTC, ISO 8601 (sortable as text). On a re-upload under an existing name,
+                # upsert_document keeps the original date, so this is the first upload time.
+                created = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                doc_id = upsert_document(inferred_name, created_at_iso=created)
                 chunks = chunk_text(text)
                 insert_chunks(doc_id, chunks)
 
