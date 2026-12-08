@@ -1,6 +1,6 @@
 from smolagents import tool
 from rank_bm25 import BM25Okapi
-from doc_agent.storage import get_chunks_for_doc, get_summary, set_summary
+from doc_agent.storage import get_chunks_for_doc, get_summary, set_summary, tokenize
 
 MAX_ANSWER_CHUNKS = 3
 
@@ -31,7 +31,7 @@ def search_documents(name: str, query: str) -> str:
 
     corpus_tokens = [toks for (_cid, _idx, _content, toks) in chunks]
     bm25 = BM25Okapi(corpus_tokens)
-    scores = bm25.get_scores(query.lower().split())
+    scores = bm25.get_scores(tokenize(query))
 
     ranked = sorted(zip(chunks, scores), key=lambda x: x[1], reverse=True)[:MAX_ANSWER_CHUNKS]
 
