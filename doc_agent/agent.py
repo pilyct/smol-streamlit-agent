@@ -6,6 +6,10 @@ from doc_agent.tools import search_documents, get_cached_summary, save_summary
 # switching provider (e.g. Groq) only means changing these env vars.
 MODEL_ID = os.getenv("MODEL_ID", "qwen3.8")
 MODEL_API_BASE = os.getenv("MODEL_API_BASE", "http://localhost:11434/v1")
+# Optional. "none" turns thinking off on models that think (e.g. ornith:9b on
+# Ollama): their code otherwise ends up in the hidden reasoning field, which
+# smolagents never reads, so steps come back empty and get repeated.
+MODEL_REASONING_EFFORT = os.getenv("MODEL_REASONING_EFFORT")
 
 # Spelled out step by step: without an explicit way to finish, the model kept
 # searching until max_steps and smolagents had to force an extra answer call.
@@ -18,13 +22,16 @@ DOC_ASSISTANT_RULES = (
     "Every answer ends with its citations, even a one-word answer, with one chunk per "
     'bracket. For example: final_answer("Tuesday [chunk 0]") or '
     'final_answer("Python and R [chunk 0] [chunk 1]").\n'
-    "If the excerpts do not answer the question, you may search once more with different "
-    "words. If there is still no evidence, call final_answer saying you cannot find it.\n"
+    "If the excerpts do not answer the question, do not search again: call "
+    "final_answer saying you cannot find it in the document.\n"
     "Always finish with final_answer(...) inside a code block, never with plain text.\n"
     "Never invent citations."
 )
 
 def build_model() -> OpenAIModel:
+    extra = {}
+    if MODEL_REASONING_EFFORT:
+        extra["reasoning_effort"] = MODEL_REASONING_EFFORT
     return OpenAIModel(
         model_id=MODEL_ID,
         api_base=MODEL_API_BASE,
@@ -36,6 +43,7 @@ def build_model() -> OpenAIModel:
         # a minute between attempts, which leaves users stuck on "Thinking...".
         # Fail fast instead and let the UI show a "too many requests" message.  
         retry=False,
+        **extra,
     )
 
 def build_agent(verbose: int = 0):
