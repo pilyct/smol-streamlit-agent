@@ -33,6 +33,7 @@ ABSTAIN_PHRASES = [
     "does not contain",
     "doesn't contain",
     "no mention",
+    "not explicitly mentioned",
 ]
 
 

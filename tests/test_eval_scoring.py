@@ -96,6 +96,10 @@ def test_groundedness_passes_on_does_not_contain_phrasing():
     answer = "The document 'Home_Workout_Routine' does not contain any information about calories."
     assert score_groundedness(answer) is True
 
+def test_groundedness_passes_on_not_explicitly_mentioned_phrasing():
+    # Real ornith:9b answer from the eval run with thinking off (ls-06).
+    answer = "Based on the document \"Life_Story,\" Mira's job title is not explicitly mentioned."
+    assert score_groundedness(answer) is True
 
 def test_groundedness_fails_on_confident_hallucination():
     assert score_groundedness("Mira's job title is Senior Data Analyst.") is False

@@ -16,7 +16,7 @@ sys.path.insert(0, str(EVAL_DIR))
 
 os.environ.setdefault("DOC_AGENT_DB", str(EVAL_DIR / "eval.db"))
 
-from doc_agent.agent import build_agent
+from doc_agent.agent import build_agent, MODEL_ID, MODEL_REASONING_EFFORT
 from doc_agent.citations import extract_cited_chunks
 from doc_agent.storage import (
     init_db,
@@ -26,6 +26,8 @@ from doc_agent.storage import (
     insert_chunks,
 )
 from score import score_correctness, score_citation, score_groundedness
+from run_meta import describe_settings, load_run
+from baseline import BASELINE_PATH, format_comparison, load_baseline, save_baseline
 
 FIXTURES_DIR = EVAL_DIR / "fixtures"
 QUESTIONS_PATH = EVAL_DIR / "questions.yaml"
@@ -75,12 +77,24 @@ def load_questions() -> list[dict]:
         return yaml.safe_load(f)
 
 
-def run_questions(questions: list[dict], run_id: str) -> tuple[Path, list[dict]]:
+def build_run_meta(agent, run_id: str) -> dict:
+    """The settings that produced a run, saved next to its answers."""
+    return {
+        "run_id": run_id,
+        "model_id": MODEL_ID,
+        # None means the model's own default, which may or may not think.
+        "reasoning_effort": MODEL_REASONING_EFFORT,
+        "max_steps": agent.max_steps,
+    }
+
+
+def run_questions(questions: list[dict], run_id: str) -> tuple[Path, dict, list[dict]]:
     """
     Ask every question to a single, real agent instance and record what it
     returns. Nothing is scored here -- this only captures raw answers.
     """
     agent = build_agent(verbose=0)
+    meta = build_run_meta(agent, run_id)
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     results_path = RESULTS_DIR / f"run_{run_id}.json"
@@ -120,9 +134,9 @@ def run_questions(questions: list[dict], run_id: str) -> tuple[Path, list[dict]]
         # Write after every question so a crash mid-run doesn't lose earlier
         # answers -- the file is always valid, complete JSON up to this point.
         with results_path.open("w", encoding="utf-8") as f:
-            json.dump(results, f, indent=2, ensure_ascii=False)
+            json.dump({"meta": meta, "results": results}, f, indent=2, ensure_ascii=False)
 
-    return results_path, results
+    return results_path, meta, results
 
 
 def _excerpt(text: str | None, limit: int = ANSWER_EXCERPT_LIMIT) -> str:
@@ -181,18 +195,36 @@ def write_report_csv(rows: list[dict], path: Path) -> None:
         writer.writerows(rows)
 
 
-def print_summary(rows: list[dict]) -> None:
+def compute_summary(rows: list[dict]) -> dict:
+    """The run's headline numbers; also what gets saved as the baseline."""
     non_abstain = [r for r in rows if r["correctness_score"] != ""]
     abstain = [r for r in rows if r["groundedness"] != ""]
     errored = [r for r in rows if r["answer_excerpt"].startswith("ERROR:")]
+    latencies = [r["latency_s"] for r in rows if r["latency_s"] != ""]
 
-    mean_correctness = mean(r["correctness_score"] for r in non_abstain) if non_abstain else 0.0
-    citation_match_pct = (
-        mean(r["citation_score"] for r in non_abstain) * 100 if non_abstain else 0.0
-    )
-    groundedness_pass_pct = (
-        mean(1.0 if r["groundedness"] else 0.0 for r in abstain) * 100 if abstain else 0.0
-    )
+    return {
+        "questions": len(rows),
+        "mean_correctness": (
+            round(mean(r["correctness_score"] for r in non_abstain), 3) if non_abstain else None
+        ),
+        "citation_match_pct": (
+            round(mean(r["citation_score"] for r in non_abstain) * 100, 1) if non_abstain else None
+        ),
+        "groundedness_pass_pct": (
+            round(mean(1.0 if r["groundedness"] else 0.0 for r in abstain) * 100, 1)
+            if abstain
+            else None
+        ),
+        "errors": len(errored),
+        "total_latency_s": round(sum(latencies), 1),
+    }
+
+
+def print_summary(rows: list[dict], meta: dict, baseline: dict | None) -> None:
+    summary = compute_summary(rows)
+
+    def show(value: float | None, fmt: str, suffix: str = "") -> str:
+        return "n/a" if value is None else f"{value:{fmt}}{suffix}"
 
     def worst_key(r: dict) -> float:
         if r["groundedness"] != "":
@@ -202,14 +234,20 @@ def print_summary(rows: list[dict]) -> None:
     worst = sorted(rows, key=worst_key)[:3]
 
     print("\n=== Eval summary ===")
-    print(f"Mean correctness (non-abstain): {mean_correctness:.2f}")
-    print(f"Citation match rate: {citation_match_pct:.0f}%")
-    print(f"Groundedness pass rate (abstain): {groundedness_pass_pct:.0f}%")
-    print(f"Errors: {len(errored)}/{len(rows)}")
+    print(describe_settings(meta))
+    print(f"Mean correctness (non-abstain): {show(summary['mean_correctness'], '.2f')}")
+    print(f"Citation match rate: {show(summary['citation_match_pct'], '.0f', '%')}")
+    print(f"Groundedness pass rate (abstain): {show(summary['groundedness_pass_pct'], '.0f', '%')}")
+    print(f"Errors: {summary['errors']}/{summary['questions']}")
+    print(f"Total time: {summary['total_latency_s']:.0f}s")
     print("Worst-scoring questions:")
     for r in worst:
-        score = worst_key(r)
-        print(f"  {r['id']} ({r['doc']}): {score:.2f}")
+        print(f"  {r['id']} ({r['doc']}): {worst_key(r):.2f}")
+
+    if baseline:
+        print()
+        for line in format_comparison(summary, baseline):
+            print(line)
 
 
 def _run_id_from_results_path(path: Path) -> str:
@@ -239,7 +277,14 @@ def main() -> None:
         metavar="IDS",
         help="Comma-separated question ids to run, e.g. --only li-01,ls-03. Defaults to all questions.",
     )
+    parser.add_argument(
+        "--set-baseline",
+        action="store_true",
+        help="Save this run's settings and scores to eval/baseline.json as the reference for later runs.",
+    )
     args = parser.parse_args()
+    if args.set_baseline and args.only:
+        parser.error("--set-baseline needs a full run: don't combine it with --only")
 
     questions = load_questions()
     if args.only:
@@ -257,21 +302,34 @@ def main() -> None:
             parser.error(f"--replay must point to a file inside {RESULTS_DIR}")
         if not results_path.is_file():
             parser.error(f"--replay path does not exist: {results_path}")
-        with results_path.open(encoding="utf-8") as f:
-            results = json.load(f)
+        meta, results = load_run(results_path)
+        # A partial run (made with --only) holds fewer answers: score only those,
+        # instead of counting every missing answer as wrong.
+        answered = {r["id"] for r in results}
+        questions = [q for q in questions if q["id"] in answered]
         run_id = _run_id_from_results_path(results_path)
     else:
         seed_fixtures()
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        results_path, results = run_questions(questions, run_id)
+        results_path, meta, results = run_questions(questions, run_id)
 
     rows = build_report_rows(questions, results)
-    report_path = RESULTS_DIR / f"report_{run_id}.csv"
+    is_full_run = len(questions) == len(load_questions())
+    if args.set_baseline and not is_full_run:
+        parser.error("--set-baseline needs a full run with every question in questions.yaml")
+    # A partial run gets its own report name, so replaying a full run with
+    # --only never overwrites that run's full report.
+    suffix = "" if is_full_run else "_partial"
+    report_path = RESULTS_DIR / f"report_{run_id}{suffix}.csv"
     write_report_csv(rows, report_path)
 
     print(f"Using results from {results_path}")
     print(f"Wrote report to {report_path}")
-    print_summary(rows)
+    print_summary(rows, meta, load_baseline())
+
+    if args.set_baseline:
+        save_baseline(run_id, meta, compute_summary(rows))
+        print(f"\nSaved this run as the baseline in {BASELINE_PATH}")
 
 
 if __name__ == "__main__":

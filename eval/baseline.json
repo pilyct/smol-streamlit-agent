@@ -1,0 +1,12 @@
+{
+  "run_id": "20261207T094903Z",
+  "meta": { "model_id": "qwen3.8", "reasoning_effort": null },
+  "summary": {
+    "questions": 18,
+    "mean_correctness": 0.889,
+    "citation_match_pct": 100.0,
+    "groundedness_pass_pct": 100.0,
+    "errors": 0,
+    "total_latency_s": 653.8
+  }
+}
